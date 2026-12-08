@@ -3,6 +3,7 @@ import { formatUsageError } from "../lib/usageError";
 
 interface UsageBarProps {
   usage?: UsageInfo;
+  error?: string;
   loading?: boolean;
 }
 
@@ -83,7 +84,7 @@ function RateLimitBar({
   );
 }
 
-export function UsageBar({ usage, loading }: UsageBarProps) {
+export function UsageBar({ usage, error, loading }: UsageBarProps) {
   if (loading && !usage) {
     return (
       <div className="space-y-2">
@@ -97,20 +98,20 @@ export function UsageBar({ usage, loading }: UsageBarProps) {
     );
   }
 
-  if (!usage) {
+  const failure = error || usage?.error;
+  const message = failure ? formatUsageError(failure) : null;
+  const status = message && (
+    <div className="py-1 text-xs text-gray-500 dark:text-gray-400" role="status">
+      <div className="font-medium text-gray-700 dark:text-gray-300">{message.title}</div>
+      <div>{message.message}</div>
+    </div>
+  );
+
+  if (!usage || usage.error) {
+    if (status) return status;
     return (
       <div className="text-xs text-gray-400 dark:text-gray-500 italic py-1">
         点击刷新以加载额度
-      </div>
-    );
-  }
-
-  if (usage.error) {
-    const { title, message } = formatUsageError(usage.error);
-    return (
-      <div className="py-1 text-xs text-gray-500 dark:text-gray-400" role="status">
-        <div className="font-medium text-gray-700 dark:text-gray-300">{title}</div>
-        <div>{message}</div>
       </div>
     );
   }
@@ -119,6 +120,7 @@ export function UsageBar({ usage, loading }: UsageBarProps) {
   const hasSecondary = usage.secondary_used_percent !== null && usage.secondary_used_percent !== undefined;
 
   if (!hasPrimary && !hasSecondary) {
+    if (status) return status;
     return (
       <div className="text-xs text-gray-400 dark:text-gray-500 italic py-1">
         没有额度数据
@@ -128,6 +130,7 @@ export function UsageBar({ usage, loading }: UsageBarProps) {
 
   return (
     <div className="space-y-2">
+      {status}
       {hasPrimary && (
         <RateLimitBar
           label="5 小时额度"

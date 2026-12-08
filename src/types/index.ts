@@ -101,6 +101,7 @@ export interface OAuthLoginInfo {
 
 export interface AccountWithUsage extends AccountInfo {
   usage?: UsageInfo;
+  usageError?: string;
   usageLoading?: boolean;
   usageUpdatedAt?: number;
   resetCredits?: AccountResetCredits;

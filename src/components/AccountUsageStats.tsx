@@ -5,41 +5,16 @@ import type {
   AccountUsageStats as AccountUsageStatsInfo,
 } from "../types";
 import { invokeBackend } from "../lib/platform";
-import { readUsageSnapshot, writeUsageSnapshot } from "../lib/usageSnapshot";
+import {
+  listenForUsageSnapshot,
+  publishUsageSnapshot,
+  readUsageSnapshot,
+} from "../lib/usageSnapshot";
 
 interface AccountUsageStatsProps {
   accountId: string;
   enabled: boolean;
   open: boolean;
-}
-
-function emptyStats(accountId: string, error: string): AccountUsageStatsInfo {
-  return {
-    account_id: accountId,
-    available: false,
-    source: "来自 ChatGPT 的 Codex 用量统计",
-    generated_at: null,
-    stats_as_of: null,
-    summary: {
-      lifetime_tokens: null,
-      peak_daily_tokens: null,
-      longest_task_seconds: null,
-      current_streak_days: null,
-      longest_streak_days: null,
-    },
-    activity: {
-      fast_mode_percent: null,
-      reasoning_effort: null,
-      reasoning_effort_percent: null,
-      skills_explored: null,
-      total_skills_used: null,
-      total_threads: null,
-    },
-    daily: [],
-    top_invocations: [],
-    reset_credits: null,
-    error,
-  };
 }
 
 function formatTokens(tokens: number | null | undefined): string {
@@ -346,6 +321,7 @@ export function AccountUsageStats({
 }: AccountUsageStatsProps) {
   const [stats, setStats] = useState<AccountUsageStatsInfo | null>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const requestSeq = useRef(0);
 
   const loadStats = useCallback(async () => {
@@ -357,12 +333,15 @@ export function AccountUsageStats({
         accountId,
       });
       if (requestId !== requestSeq.current) return;
-      if (next.available && !next.error) writeUsageSnapshot("stats", accountId, next);
-      setStats(next);
+      if (next.available && !next.error) {
+        setStats(publishUsageSnapshot("stats", accountId, { ...next, updatedAt: Date.now() }));
+        setRefreshError(null);
+      } else {
+        setRefreshError(next.error ?? "无法获取用量统计。");
+      }
     } catch (err) {
       if (requestId !== requestSeq.current) return;
-      const next = emptyStats(accountId, err instanceof Error ? err.message : String(err));
-      setStats(next);
+      setRefreshError(err instanceof Error ? err.message : String(err));
     } finally {
       if (requestId === requestSeq.current) setLoading(false);
     }
@@ -372,7 +351,14 @@ export function AccountUsageStats({
     requestSeq.current += 1;
     setStats(readUsageSnapshot("stats", accountId) ?? null);
     setLoading(false);
+    setRefreshError(null);
   }, [accountId]);
+
+  useEffect(() => listenForUsageSnapshot("stats", ({ accountId: updatedId, value }) => {
+    if (updatedId !== accountId) return;
+    setStats(value);
+    setRefreshError(null);
+  }), [accountId]);
 
   const currentStats = stats?.account_id === accountId ? stats : null;
   const generatedAt = currentStats ? formatGeneratedAt(currentStats.generated_at) : "";
@@ -408,6 +394,7 @@ export function AccountUsageStats({
           </div>
         ) : currentStats?.available ? (
           <div className="space-y-3">
+            {refreshError && <p className="text-xs text-gray-500 dark:text-gray-400" role="status">{refreshError}</p>}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               <StatTile label="累计用量" value={formatTokens(currentStats.summary.lifetime_tokens)} sub="Token" />
               <StatTile label="今天" value={formatTokens(todayTokens)} sub="已记录" />
@@ -427,7 +414,7 @@ export function AccountUsageStats({
           </div>
         ) : (
           <div className="rounded-lg border border-dashed border-gray-200 px-3 py-3 text-xs text-gray-500 dark:border-gray-800 dark:text-gray-400">
-            {currentStats?.error ?? (enabled && !currentStats
+            {refreshError ?? currentStats?.error ?? (enabled && !currentStats
               ? "点击刷新以加载用量统计"
               : "无法获取用量统计。")}
           </div>

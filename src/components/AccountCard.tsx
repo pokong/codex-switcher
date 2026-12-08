@@ -320,7 +320,11 @@ export function AccountCard({
 
       {/* Usage */}
       <div className="mb-3">
-        <UsageBar usage={account.usage} loading={isRefreshing || account.usageLoading} />
+        <UsageBar
+          usage={account.usage}
+          error={account.usageError}
+          loading={isRefreshing || account.usageLoading}
+        />
       </div>
 
       {/* Last refresh time */}

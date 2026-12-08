@@ -9,7 +9,12 @@ import type {
 } from "../types";
 import { invokeBackend, type FileSource } from "../lib/platform";
 import { queueResetCreditsCheck } from "../lib/resetCredits";
-import { readUsageSnapshot, writeUsageSnapshot } from "../lib/usageSnapshot";
+import {
+  listenForUsageSnapshot,
+  publishUsageSnapshot,
+  readUsageSnapshot,
+  writeUsageSnapshot,
+} from "../lib/usageSnapshot";
 
 export function useAccounts() {
   const [accounts, setAccounts] = useState<AccountWithUsage[]>([]);
@@ -23,24 +28,6 @@ export function useAccounts() {
   useEffect(() => {
     accountsRef.current = accounts;
   }, [accounts]);
-
-  const buildUsageError = useCallback(
-    (accountId: string, message: string, planType: string | null): UsageInfo => ({
-      account_id: accountId,
-      plan_type: planType,
-      primary_used_percent: null,
-      primary_window_minutes: null,
-      primary_resets_at: null,
-      secondary_used_percent: null,
-      secondary_window_minutes: null,
-      secondary_resets_at: null,
-      has_credits: null,
-      unlimited_credits: null,
-      credits_balance: null,
-      error: message,
-    }),
-    []
-  );
 
   const runWithConcurrency = useCallback(
     async <T,>(
@@ -73,11 +60,15 @@ export function useAccounts() {
         return accountList.map((account) => {
           const current = byId.get(account.id);
           const limits = readUsageSnapshot("limits", account.id);
+          const newerLimits = limits && limits.updatedAt > (current?.usageUpdatedAt ?? 0)
+            ? limits
+            : undefined;
           return {
             ...account,
             ...readUsageSnapshot("metadata", account.id),
-            usage: current?.usage ?? limits?.usage,
-            usageUpdatedAt: current?.usageUpdatedAt ?? limits?.updatedAt,
+            usage: newerLimits?.usage ?? current?.usage,
+            usageUpdatedAt: newerLimits?.updatedAt ?? current?.usageUpdatedAt,
+            usageError: newerLimits ? undefined : current?.usageError,
             usageLoading: current?.usageLoading,
             resetCredits: current?.resetCredits ?? readUsageSnapshot("resets", account.id),
             resetCreditsError: current?.resetCreditsError,
@@ -140,15 +131,18 @@ export function useAccounts() {
       try {
         const usage = await invokeBackend<UsageInfo>("get_usage", { accountId });
         if (usage.error) {
-          updateAccount(accountId, { usage });
+          updateAccount(accountId, { usageError: usage.error });
         } else {
-          const updatedAt = Date.now();
-          writeUsageSnapshot("limits", accountId, { usage, updatedAt });
-          updateAccount(accountId, { usage, usageUpdatedAt: updatedAt });
+          const snapshot = publishUsageSnapshot("limits", accountId, { usage, updatedAt: Date.now() });
+          updateAccount(accountId, {
+            usage: snapshot.usage,
+            usageUpdatedAt: snapshot.updatedAt,
+            usageError: undefined,
+          });
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        updateAccount(accountId, { usage: buildUsageError(accountId, message, account.plan_type) });
+        updateAccount(accountId, { usageError: message });
       } finally {
         updateAccount(accountId, { usageLoading: false });
       }
@@ -161,7 +155,7 @@ export function useAccounts() {
     } finally {
       accountRefreshes.current.delete(accountId);
     }
-  }, [buildUsageError, refreshMetadata, refreshResetCredits, updateAccount]);
+  }, [refreshMetadata, refreshResetCredits, updateAccount]);
 
   const refreshSingleUsage = useCallback(async (accountId: string) => {
     const account = accountsRef.current.find((item) => item.id === accountId);
@@ -349,6 +343,14 @@ export function useAccounts() {
   useEffect(() => {
     void loadAccounts();
   }, [loadAccounts]);
+
+  useEffect(() => listenForUsageSnapshot("limits", ({ accountId, value }) => {
+    setAccounts((prev) => prev.map((account) =>
+      account.id === accountId && (account.usageUpdatedAt ?? 0) <= value.updatedAt
+        ? { ...account, usage: value.usage, usageUpdatedAt: value.updatedAt, usageError: undefined }
+        : account,
+    ));
+  }), []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;

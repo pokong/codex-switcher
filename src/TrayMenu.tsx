@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AccountInfo, AccountUsageStats, DockDisplayMode, UsageInfo } from "./types";
 import { invokeBackend, isTauriRuntime } from "./lib/platform";
-import { readUsageSnapshot, writeUsageSnapshot } from "./lib/usageSnapshot";
+import { listenForUsageSnapshot, publishUsageSnapshot, readUsageSnapshot } from "./lib/usageSnapshot";
 import {
   applyTheme,
   syncThemeFromStorage,
@@ -115,6 +115,7 @@ function TrayMenu() {
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [usageById, setUsageById] = useState<Record<string, UsageInfo>>({});
+  const [usageErrors, setUsageErrors] = useState<Record<string, string | null>>({});
   const [statsById, setStatsById] = useState<Record<string, AccountUsageStats>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [dockDisplayMode, setDockDisplayMode] = useState<DockDisplayMode | null>(null);
@@ -127,28 +128,13 @@ function TrayMenu() {
           const usage = await invokeBackend<UsageInfo>("get_usage", {
             accountId: account.id,
           });
+          setUsageErrors((prev) => ({ ...prev, [account.id]: usage.error ?? null }));
           if (!usage.error) {
-            writeUsageSnapshot("limits", account.id, { usage, updatedAt: Date.now() });
+            const snapshot = publishUsageSnapshot("limits", account.id, { usage, updatedAt: Date.now() });
+            setUsageById((prev) => ({ ...prev, [account.id]: snapshot.usage }));
           }
-          setUsageById((prev) => ({ ...prev, [account.id]: usage }));
         } catch (err) {
-          setUsageById((prev) => ({
-            ...prev,
-            [account.id]: {
-              account_id: account.id,
-              plan_type: account.plan_type,
-              primary_used_percent: null,
-              primary_window_minutes: null,
-              primary_resets_at: null,
-              secondary_used_percent: null,
-              secondary_window_minutes: null,
-              secondary_resets_at: null,
-              has_credits: null,
-              unlimited_credits: null,
-              credits_balance: null,
-              error: formatError(err),
-            },
-          }));
+          setUsageErrors((prev) => ({ ...prev, [account.id]: formatError(err) }));
         }
       })
     );
@@ -162,38 +148,12 @@ function TrayMenu() {
       const stats = await invokeBackend<AccountUsageStats>("get_account_usage_stats", {
         accountId: active.id,
       });
-      if (stats.available && !stats.error) writeUsageSnapshot("stats", active.id, stats);
-      setStatsById((prev) => ({ ...prev, [active.id]: stats }));
+      if (stats.available && !stats.error) {
+        const snapshot = publishUsageSnapshot("stats", active.id, { ...stats, updatedAt: Date.now() });
+        setStatsById((prev) => ({ ...prev, [active.id]: snapshot }));
+      }
     } catch (err) {
-      setStatsById((prev) => ({
-        ...prev,
-        [active.id]: {
-          account_id: active.id,
-          available: false,
-          source: "来自 ChatGPT 的 Codex 用量统计",
-          generated_at: null,
-          stats_as_of: null,
-          summary: {
-            lifetime_tokens: null,
-            peak_daily_tokens: null,
-            longest_task_seconds: null,
-            current_streak_days: null,
-            longest_streak_days: null,
-          },
-          activity: {
-            fast_mode_percent: null,
-            reasoning_effort: null,
-            reasoning_effort_percent: null,
-            skills_explored: null,
-            total_skills_used: null,
-            total_threads: null,
-          },
-          daily: [],
-          top_invocations: [],
-          reset_credits: null,
-          error: formatError(err),
-        },
-      }));
+      console.warn("Could not refresh usage stats:", err);
     }
   }, []);
 
@@ -222,6 +182,7 @@ function TrayMenu() {
         const stats = readUsageSnapshot("stats", id);
         return stats ? [[id, stats]] : [];
       })));
+      setUsageErrors({});
       setError(null);
       return list;
     } catch (err) {
@@ -287,6 +248,15 @@ function TrayMenu() {
       unlistenTheme?.();
     };
   }, [load]);
+
+  useEffect(() => listenForUsageSnapshot("limits", ({ accountId, value }) => {
+    setUsageById((prev) => ({ ...prev, [accountId]: value.usage }));
+    setUsageErrors((prev) => ({ ...prev, [accountId]: null }));
+  }), []);
+
+  useEffect(() => listenForUsageSnapshot("stats", ({ accountId, value }) => {
+    setStatsById((prev) => ({ ...prev, [accountId]: value }));
+  }), []);
 
   const handleSwitch = useCallback(async (account: AccountInfo) => {
     if (account.is_active) {
@@ -448,15 +418,16 @@ function TrayMenu() {
                         );
                       })}
                     </span>
-                  ) : usage?.error ? (
-                    <span className="block truncate text-xs text-red-500 dark:text-red-400">
-                      无法读取额度
-                    </span>
                   ) : account.email ? (
                     <span className="block truncate text-xs text-gray-500 dark:text-gray-400">
                       {account.email}
                     </span>
                   ) : null}
+                  {usageErrors[account.id] && (
+                    <span className="block truncate text-xs text-red-500 dark:text-red-400">
+                      无法读取额度
+                    </span>
+                  )}
                   {account.is_active && stats?.available && (
                     <span className="mt-2 grid grid-cols-2 gap-1.5">
                       <span className="rounded-md bg-white px-2 py-1 text-[11px] text-gray-600 shadow-sm dark:bg-gray-950 dark:text-gray-300">
