@@ -3,16 +3,14 @@ import type {
   AccountDailyUsage,
   AccountTopInvocation,
   AccountUsageStats as AccountUsageStatsInfo,
-  UsageInfo,
 } from "../types";
 import { invokeBackend } from "../lib/platform";
+import { readUsageSnapshot, writeUsageSnapshot } from "../lib/usageSnapshot";
 
 interface AccountUsageStatsProps {
   accountId: string;
   enabled: boolean;
   open: boolean;
-  usage?: UsageInfo;
-  usageLoading?: boolean;
 }
 
 function emptyStats(accountId: string, error: string): AccountUsageStatsInfo {
@@ -345,64 +343,36 @@ export function AccountUsageStats({
   accountId,
   enabled,
   open,
-  usage,
-  usageLoading = false,
 }: AccountUsageStatsProps) {
   const [stats, setStats] = useState<AccountUsageStatsInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const requestSeq = useRef(0);
-  const backgroundInFlight = useRef(false);
-  const lastObservedUsage = useRef<UsageInfo | undefined>(usage);
 
-  const loadStats = useCallback(async (background = false) => {
-    if (background && backgroundInFlight.current) return;
+  const loadStats = useCallback(async () => {
+    if (!enabled) return;
     const requestId = ++requestSeq.current;
-
-    if (!enabled) {
-      if (background) return;
-      const next = emptyStats(accountId, "Usage stats are available for ChatGPT accounts only.");
-      setStats(next);
-      setLoading(false);
-      return;
-    }
-
-    if (background) {
-      backgroundInFlight.current = true;
-    } else {
-      setLoading(true);
-    }
+    setLoading(true);
     try {
       const next = await invokeBackend<AccountUsageStatsInfo>("get_account_usage_stats", {
         accountId,
       });
       if (requestId !== requestSeq.current) return;
-      if (background && (!next.available || next.error)) return;
+      if (next.available && !next.error) writeUsageSnapshot("stats", accountId, next);
       setStats(next);
     } catch (err) {
-      if (background || requestId !== requestSeq.current) return;
+      if (requestId !== requestSeq.current) return;
       const next = emptyStats(accountId, err instanceof Error ? err.message : String(err));
       setStats(next);
     } finally {
-      if (background) {
-        backgroundInFlight.current = false;
-      } else if (requestId === requestSeq.current) {
-        setLoading(false);
-      }
+      if (requestId === requestSeq.current) setLoading(false);
     }
   }, [accountId, enabled]);
 
   useEffect(() => {
     requestSeq.current += 1;
-    setStats(null);
+    setStats(readUsageSnapshot("stats", accountId) ?? null);
     setLoading(false);
   }, [accountId]);
-
-  useEffect(() => {
-    const usageChanged = usage !== lastObservedUsage.current;
-    lastObservedUsage.current = usage;
-    if (!usageChanged || !enabled || !open || usageLoading || !usage || usage.error) return;
-    void loadStats(true);
-  }, [enabled, loadStats, open, usage, usageLoading]);
 
   const currentStats = stats?.account_id === accountId ? stats : null;
   const generatedAt = currentStats ? formatGeneratedAt(currentStats.generated_at) : "";
@@ -457,7 +427,9 @@ export function AccountUsageStats({
           </div>
         ) : (
           <div className="rounded-lg border border-dashed border-gray-200 px-3 py-3 text-xs text-gray-500 dark:border-gray-800 dark:text-gray-400">
-            {currentStats?.error ?? "Usage stats unavailable."}
+            {currentStats?.error ?? (enabled && !currentStats
+              ? "Refresh to load usage stats"
+              : "Usage stats unavailable.")}
           </div>
         )}
       </div>

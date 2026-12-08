@@ -158,16 +158,6 @@ function getPreferredResetsAt(usage: UsageInfo | undefined): number | null | und
   return usage?.primary_resets_at ?? usage?.secondary_resets_at;
 }
 
-function getTimedWarmupTargets(accounts: AccountWithUsage[]): AccountWithUsage[] {
-  return accounts.filter(
-    (account) =>
-      account.usage &&
-      !account.usageLoading &&
-      !account.usage.error &&
-      !isLimitFull(account.usage.secondary_used_percent)
-  );
-}
-
 function matchesAccountSearch(
   account: AccountWithUsage,
   normalizedQuery: string
@@ -631,7 +621,7 @@ function App() {
     setIsRefreshing(true);
     setRefreshSuccess(false);
     try {
-      await refreshUsage(undefined, { refreshMetadata: true });
+      await refreshUsage();
       setRefreshSuccess(true);
       setTimeout(() => setRefreshSuccess(false), 2000);
     } finally {
@@ -1003,40 +993,16 @@ function App() {
       : "Auto: off";
   }, [autoWarmupAccountIds.size, autoWarmupAllEnabled, autoWarmupRunningIds]);
 
-  const timedWarmupTargetsReady = useMemo(
-    () =>
-      accounts.length > 0 &&
-      accounts.every((account) => account.usage && !account.usageLoading),
-    [accounts]
-  );
-
-  const timedWarmupTargetCount = useMemo(
-    () => getTimedWarmupTargets(accounts).length,
-    [accounts]
-  );
-
   const backOffAutoWarmupRetry = useCallback((accountId: string) => {
     autoWarmupRetryAfterRef.current[accountId] =
       Date.now() + AUTO_WARMUP_RETRY_BACKOFF_MS;
   }, []);
 
   const runAutoWarmupForAccount = useCallback(
-    async (accountId: string, accountName: string) => {
+    async (accountId: string, accountName: string, window: AutoWarmupWindow) => {
       setAutoWarmupRunningIds((prev) => new Set(prev).add(accountId));
 
       try {
-        let freshUsage: UsageInfo;
-        try {
-          freshUsage = await refreshSingleUsage(accountId);
-        } catch (err) {
-          console.error("Auto warm-up usage refresh failed:", err);
-          backOffAutoWarmupRetry(accountId);
-          return;
-        }
-
-        const window = getDueAutoWarmupForAccount(accountId, freshUsage);
-        if (!window) return;
-
         await warmupAccount(accountId);
         markSuccessfulWarmup(accountId, Date.now(), window);
         const modeLabel = window.kind === "session" ? "5h" : "weekly";
@@ -1059,9 +1025,7 @@ function App() {
     [
       backOffAutoWarmupRetry,
       formatWarmupError,
-      getDueAutoWarmupForAccount,
       markSuccessfulWarmup,
-      refreshSingleUsage,
       showWarmupToast,
       warmupAccount,
     ]
@@ -1105,7 +1069,6 @@ function App() {
           }
           const modeLabel = payload.kind === "session" ? "5h" : "weekly";
           showWarmupToast(`Auto ${modeLabel} warm-up sent for ${payload.accountName}`);
-          void refreshSingleUsage(payload.accountId).catch(() => {});
         }
       );
 
@@ -1121,7 +1084,7 @@ function App() {
       disposed = true;
       unlisteners.forEach((unlisten) => unlisten());
     };
-  }, [refreshSingleUsage, showWarmupToast]);
+  }, [showWarmupToast]);
 
   useEffect(() => {
     // The desktop app hands auto warm-up to the native scheduler.
@@ -1132,18 +1095,21 @@ function App() {
       for (const account of accountsRef.current) {
         const autoEnabled =
           autoWarmupAllEnabled || autoWarmupAccountIdsRef.current.has(account.id);
-        if (!autoEnabled || autoWarmupRunningIdsRef.current.has(account.id)) continue;
+        if (
+          !autoEnabled ||
+          account.auth_mode === "api_key" ||
+          account.usageLoading ||
+          autoWarmupRunningIdsRef.current.has(account.id)
+        ) continue;
 
         const retryAfter = autoWarmupRetryAfterRef.current[account.id];
         if (retryAfter && Date.now() < retryAfter) continue;
 
-        if (!getDueAutoWarmupForAccount(account.id, account.usage)) continue;
-
-        void runAutoWarmupForAccount(account.id, account.name);
+        const window = getDueAutoWarmupForAccount(account.id, account.usage);
+        if (window) void runAutoWarmupForAccount(account.id, account.name, window);
       }
     };
 
-    checkAutoWarmup();
     const interval = window.setInterval(
       checkAutoWarmup,
       AUTO_WARMUP_CHECK_INTERVAL_MS
@@ -1157,10 +1123,7 @@ function App() {
     runAutoWarmupForAccount,
   ]);
 
-  const runTimedWarmup = useCallback(async () => {
-    const targets = getTimedWarmupTargets(accountsRef.current);
-    if (targets.length === 0) return;
-
+  const runTimedWarmup = useCallback(async (targets: AccountWithUsage[]) => {
     setTimedWarmupRunning(true);
     try {
       const warmedAt = Date.now();
@@ -1205,7 +1168,11 @@ function App() {
       // asleep) is skipped rather than warmed late at the wrong moment.
       if (!timedWarmupTimes.includes(currentTime)) return;
       if (timedWarmupLastFireRef.current[currentTime] === todayKey) return;
-      if (!timedWarmupTargetsReady || timedWarmupTargetCount === 0) return;
+      const targets = accountsRef.current.filter(
+        ({ usage, usageLoading }) =>
+          usage && !usageLoading && !usage.error && !isLimitFull(usage.secondary_used_percent)
+      );
+      if (targets.length === 0) return;
 
       // Mark before running so a slow warm-up can't double-fire on the next tick.
       timedWarmupLastFireRef.current[currentTime] = todayKey;
@@ -1217,7 +1184,7 @@ function App() {
       } catch {
         // Ignore storage errors; timed warm-up still works for the current session.
       }
-      void runTimedWarmup();
+      void runTimedWarmup(targets);
     };
 
     checkTimedWarmup();
@@ -1230,8 +1197,6 @@ function App() {
   }, [
     timedWarmupEnabled,
     timedWarmupTimes,
-    timedWarmupTargetsReady,
-    timedWarmupTargetCount,
     runTimedWarmup,
   ]);
 
@@ -1335,8 +1300,7 @@ function App() {
       setIsImportingFull(true);
       const summary = await importFullBackupFile();
       if (!summary) return;
-      const accountList = await loadAccounts();
-      await refreshUsage(accountList);
+      await loadAccounts();
       const maskedIds = await loadMaskedAccountIds();
       setMaskedAccounts(new Set(maskedIds));
       showWarmupToast(
@@ -1966,7 +1930,7 @@ function App() {
                     }
                     onDelete={() => handleDelete(activeAccount.id)}
                     onRefresh={() =>
-                      refreshSingleUsage(activeAccount.id, { refreshMetadata: true })
+                      refreshSingleUsage(activeAccount.id)
                     }
                     onRename={(newName) => renameAccount(activeAccount.id, newName)}
                     switching={switchingId === activeAccount.id}
@@ -2063,7 +2027,7 @@ function App() {
                       onWarmup={() => handleWarmupAccount(account.id, account.name)}
                       onDelete={() => handleDelete(account.id)}
                       onRefresh={() =>
-                        refreshSingleUsage(account.id, { refreshMetadata: true })
+                        refreshSingleUsage(account.id)
                       }
                       onRename={(newName) => renameAccount(account.id, newName)}
                       switching={switchingId === account.id}

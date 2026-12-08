@@ -99,8 +99,8 @@ export function UsageBar({ usage, loading }: UsageBarProps) {
 
   if (!usage) {
     return (
-      <div className="text-xs text-gray-400 dark:text-gray-500 italic py-1 animate-pulse">
-        Fetching usage...
+      <div className="text-xs text-gray-400 dark:text-gray-500 italic py-1">
+        Refresh to load usage
       </div>
     );
   }

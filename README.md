@@ -30,7 +30,7 @@
 - **System Tray Controls** – Use the tray popup to switch accounts, inspect quota and active-account stats, refresh usage, open the main window, or quit the app
 - **Tray Display Modes** – Choose between the app icon with session percentage, a text-only hourly/weekly percentage display, or a hidden tray icon
 - **macOS Dock Control** – Keep Codex Switcher in the Dock or run it as a menu bar only app, with a first-close prompt and a tray fallback
-- **Rate-Limit Monitoring** – View real-time 5-hour session and weekly usage, reset timing, credits, and subscription expiry
+- **Rate-Limit Monitoring** – View 5-hour session and weekly usage, reset timing, credits, and subscription expiry from the last manual refresh
 - **Blocked Switch Recovery** – Detect running Codex sessions and offer a force-close flow before retrying the account switch
 - **Conversation Recovery** – Optionally continue quota-stopped chats and running macOS chats interrupted by account switching
 - **Dual Login Mode** – Authenticate with ChatGPT OAuth or import existing `auth.json` files
@@ -130,6 +130,10 @@ Codex Switcher shows two kinds of account usage information:
 
 The tray popup also includes compact active-account stats for today and
 the last 7 days, while keeping the normal rate-limit refresh flow separate.
+The main window restores the last saved usage when opened. Use **Refresh all
+usage** in the toolbar or **Refresh usage** on an account card to fetch live
+limits. Completing an OAuth sign-in fetches the signed-in account's limits once.
+Use **Refresh usage stats** in the expanded panel to fetch its statistics.
 
 ## Safe Account Switching
 
@@ -192,15 +196,12 @@ A warm-up sends one minimal request to an account so its current usage window
 has activity before you need it.
 
 - **Manual** – warm up a single or all accounts, from the main window or tray menu.
-- **Automatic** – when enabled (per account or for all), the app tracks the
-  5-hour window when available and warms it after each reset, as long as the
-  weekly limit isn't exhausted. If only the weekly window is available, it
-  warms once after the weekly reset and automatically returns to the 5-hour
-  schedule if that window reappears.
+- **Automatic** – when enabled (per account or for all), the app uses recent
+  usage from a manual refresh or sign-in to detect a fresh 5-hour or weekly
+  window. It warms the account if the available usage shows it is eligible.
 - **Timed** – pick specific times of day (e.g. `08:00`, `13:00`, `18:00`) from
-  the **Timed** control in the main window. At each time the app warms all
-  accounts (skipping any whose weekly limit is exhausted), so you control when
-  your 5-hour windows start instead of letting them drift.
+  the **Timed** control in the main window. At each time the app warms accounts
+  whose saved usage shows that their weekly limit is available.
 
 Timed warm-up checks the schedule every 30 seconds, runs each configured minute
 only once per day, and skips missed times if the machine was asleep instead of

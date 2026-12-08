@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AccountInfo, AccountUsageStats, DockDisplayMode, UsageInfo } from "./types";
 import { invokeBackend, isTauriRuntime } from "./lib/platform";
+import { readUsageSnapshot, writeUsageSnapshot } from "./lib/usageSnapshot";
 import {
   applyTheme,
   syncThemeFromStorage,
@@ -113,17 +114,6 @@ function sumDailyTokens(stats: AccountUsageStats, days: number): number {
   return stats.daily.reduce((total, day) => (keys.has(day.date) ? total + day.tokens : total), 0);
 }
 
-function retainUsageForAccounts(
-  usageById: Record<string, UsageInfo>,
-  accounts: AccountInfo[]
-): Record<string, UsageInfo> {
-  return Object.fromEntries(
-    accounts.flatMap((account) =>
-      usageById[account.id] ? [[account.id, usageById[account.id]]] : []
-    )
-  );
-}
-
 function TrayMenu() {
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -143,6 +133,9 @@ function TrayMenu() {
           const usage = await invokeBackend<UsageInfo>("get_usage", {
             accountId: account.id,
           });
+          if (!usage.error) {
+            writeUsageSnapshot("limits", account.id, { usage, updatedAt: Date.now() });
+          }
           setUsageById((prev) => ({ ...prev, [account.id]: usage }));
         } catch (err) {
           setUsageById((prev) => ({
@@ -175,6 +168,7 @@ function TrayMenu() {
       const stats = await invokeBackend<AccountUsageStats>("get_account_usage_stats", {
         accountId: active.id,
       });
+      if (stats.available && !stats.error) writeUsageSnapshot("stats", active.id, stats);
       setStatsById((prev) => ({ ...prev, [active.id]: stats }));
     } catch (err) {
       setStatsById((prev) => ({
@@ -222,33 +216,37 @@ function TrayMenu() {
     try {
       void loadDockDisplayMode();
       const list = await invokeBackend<AccountInfo[]>("list_accounts");
-      setAccounts(list);
-      setUsageById((prev) => retainUsageForAccounts(prev, list));
+      setAccounts(list.map((account) => ({
+        ...account,
+        ...readUsageSnapshot("metadata", account.id),
+      })));
+      setUsageById(Object.fromEntries(list.flatMap(({ id }) => {
+        const snapshot = readUsageSnapshot("limits", id);
+        return snapshot ? [[id, snapshot.usage]] : [];
+      })));
+      setStatsById(Object.fromEntries(list.flatMap(({ id }) => {
+        const stats = readUsageSnapshot("stats", id);
+        return stats ? [[id, stats]] : [];
+      })));
       setError(null);
-      void loadUsage(list); // Don't block the list render on the usage calls.
-      void loadActiveStats(list);
+      return list;
     } catch (err) {
       setError(formatError(err));
     } finally {
       setLoading(false);
     }
-  }, [loadActiveStats, loadDockDisplayMode, loadUsage]);
+  }, [loadDockDisplayMode]);
 
   // Manual refresh: re-pull accounts and actively fetch fresh usage once.
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      const list = await invokeBackend<AccountInfo[]>("list_accounts");
-      setAccounts(list);
-      setUsageById((prev) => retainUsageForAccounts(prev, list));
-      setError(null);
-      await Promise.all([loadUsage(list), loadActiveStats(list)]);
-    } catch (err) {
-      setError(formatError(err));
+      const list = await load();
+      if (list) await Promise.all([loadUsage(list), loadActiveStats(list)]);
     } finally {
       setRefreshing(false);
     }
-  }, [loadActiveStats, loadUsage]);
+  }, [load, loadActiveStats, loadUsage]);
 
   const handleAutoWarmupToggle = useCallback(async () => {
     const next = !autoWarmupAllEnabled;
@@ -288,6 +286,7 @@ function TrayMenu() {
 
   // Reload when the tray is reopened or accounts change elsewhere.
   useEffect(() => {
+    void load();
     if (!isTauriRuntime()) return;
     let unlistenRefresh: (() => void) | undefined;
     let unlistenChanged: (() => void) | undefined;

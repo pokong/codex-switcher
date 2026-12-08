@@ -102,6 +102,9 @@ export interface OAuthLoginInfo {
 export interface AccountWithUsage extends AccountInfo {
   usage?: UsageInfo;
   usageLoading?: boolean;
+  usageUpdatedAt?: number;
+  resetCredits?: AccountResetCredits;
+  resetCreditsError?: boolean;
 }
 
 export interface CodexProcessInfo {

@@ -25,8 +25,7 @@ pub struct CloseBehaviorRequestedPayload {
     pub request_id: u64,
 }
 
-/// Receive the main app's polled usage so the tray menu can show remaining quota
-/// without doing its own fetching. The main window is the single usage poller.
+/// Update the native tray menu from usage data supplied by a client.
 #[tauri::command]
 pub fn report_usage(app: AppHandle, usages: Vec<UsageInfo>) {
     #[cfg(desktop)]

@@ -90,15 +90,17 @@ const replaceCargoVersion = (contents) =>
 
 const replaceCargoLockVersion = (contents) => {
   const blockRegex =
-    /(\[\[package\]\]\nname = "codex-switcher"\nversion = ")\d+\.\d+\.\d+("[\s\S]*?\n\n)/;
+    /(\[\[package\]\]\r?\nname = "codex-switcher"\r?\nversion = ")\d+\.\d+\.\d+(")/;
   if (!blockRegex.test(contents)) {
     console.error(
       "Could not find codex-switcher package in Cargo.lock",
     );
     process.exit(1);
   }
-  return contents.replace(blockRegex, `$1${nextVersion}$2`);
+  return contents.replace(blockRegex, (_match, prefix, suffix) => `${prefix}${nextVersion}${suffix}`);
 };
+
+const cargoLock = replaceCargoLockVersion(readFile("src-tauri/Cargo.lock"));
 
 writeFile("package.json", replaceJsonVersion(packageJson));
 writeFile(
@@ -109,9 +111,6 @@ writeFile(
   "src-tauri/Cargo.toml",
   replaceCargoVersion(readFile("src-tauri/Cargo.toml")),
 );
-writeFile(
-  "src-tauri/Cargo.lock",
-  replaceCargoLockVersion(readFile("src-tauri/Cargo.lock")),
-);
+writeFile("src-tauri/Cargo.lock", cargoLock);
 
 console.log(`Version bumped: ${currentVersion} -> ${nextVersion}`);

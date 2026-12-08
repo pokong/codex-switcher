@@ -13,8 +13,7 @@ use tauri::{
 };
 
 use crate::{
-    api::usage::get_account_usage,
-    auth::{get_account, get_accounts_file, load_accounts, load_app_settings},
+    auth::{get_accounts_file, load_accounts, load_app_settings},
     commands::{
         is_codex_running_switch_block, restore_main_window, switch_account_by_id,
         window::TRAY_WINDOW,
@@ -37,7 +36,6 @@ const OPEN_ITEM_ID: &str = "open";
 const QUIT_ITEM_ID: &str = "quit";
 const TRAY_WIDTH: f64 = 300.0;
 const TRAY_HEIGHT: f64 = 420.0;
-const ACCOUNT_METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,8 +82,6 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     watch_accounts_file(app.clone());
     #[cfg(target_os = "windows")]
     watch_system_theme(app.clone());
-    poll_active_account_usage(app.clone());
-    poll_account_metadata(app.clone());
     Ok(())
 }
 
@@ -674,56 +670,6 @@ fn modified_at(path: &std::path::Path) -> Option<std::time::SystemTime> {
     path.metadata()
         .and_then(|metadata| metadata.modified())
         .ok()
-}
-
-/// Poll the active account's usage so the tray title stays fresh even when the
-/// main window's webview poller is hidden or suspended by the OS.
-fn poll_active_account_usage<R: Runtime>(app: AppHandle<R>) {
-    std::thread::spawn(move || loop {
-        let account = load_accounts()
-            .ok()
-            .and_then(|store| store.active_account_id)
-            .and_then(|id| get_account(&id).ok().flatten());
-
-        if let Some(account) = account {
-            match tauri::async_runtime::block_on(get_account_usage(&account)) {
-                // Keep the last known title on transient fetch errors.
-                Ok(usage) => ingest_usage(&app, vec![usage]),
-                Err(error) => eprintln!("Failed to poll usage for tray title: {error}"),
-            }
-        }
-
-        std::thread::sleep(Duration::from_secs(60));
-    });
-}
-
-/// Keep subscription dates current even when the main webview is hidden or
-/// suspended. Live metadata stays in memory and is announced to the webviews.
-fn poll_account_metadata<R: Runtime>(app: AppHandle<R>) {
-    std::thread::spawn(move || loop {
-        let accounts = load_accounts()
-            .map(|store| store.accounts)
-            .unwrap_or_default();
-
-        for account in accounts {
-            if matches!(account.auth_data, crate::types::AuthData::ApiKey { .. }) {
-                continue;
-            }
-
-            if tauri::async_runtime::block_on(crate::commands::refresh_account_metadata(account.id))
-                .is_err()
-            {
-                eprintln!(
-                    "[Account] Failed to refresh subscription metadata for: {}",
-                    account.name
-                );
-            }
-        }
-
-        let _ = app.emit(ACCOUNTS_CHANGED_EVENT, ());
-
-        std::thread::sleep(ACCOUNT_METADATA_REFRESH_INTERVAL);
-    });
 }
 
 #[cfg(test)]

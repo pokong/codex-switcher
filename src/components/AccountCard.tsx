@@ -1,12 +1,10 @@
-import { useCallback, useState, useRef, useEffect } from "react";
-import type { AccountResetCredits, AccountWithUsage } from "../types";
-import { invokeBackend } from "../lib/platform";
+import { useState, useRef, useEffect } from "react";
+import type { AccountWithUsage } from "../types";
 import { AccountUsageStats } from "./AccountUsageStats";
 import { ResetCreditsMenu } from "./ResetCreditsMenu";
-import { getResetCreditsDisplayCount, queueResetCreditsCheck } from "../lib/resetCredits";
+import { getResetCreditsDisplayCount } from "../lib/resetCredits";
 import { UsageBar } from "./UsageBar";
 
-const RESET_CREDITS_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const USAGE_STATS_OPEN_STORAGE_KEY_PREFIX = "usage-stats-open:";
 
 interface AccountCardProps {
@@ -115,15 +113,10 @@ export function AccountCard({
   onToggleAutoWarmup,
 }: AccountCardProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastRefresh, setLastRefresh] = useState<Date | null>(
-    account.usage && !account.usage.error ? new Date() : null
-  );
+  const lastRefresh = account.usageUpdatedAt ? new Date(account.usageUpdatedAt) : null;
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(account.name);
-  const [resetCredits, setResetCredits] = useState<AccountResetCredits | null>(null);
-  const [resetCreditsError, setResetCreditsError] = useState(false);
-  const [resetCreditsFailures, setResetCreditsFailures] = useState(0);
-  const [resetCreditsLoading, setResetCreditsLoading] = useState(false);
+  const resetCredits = account.resetCredits ?? null;
   const [statsOpen, setStatsOpen] = useState<boolean>(() => {
     if (typeof window === "undefined") return account.is_active;
     try {
@@ -137,7 +130,6 @@ export function AccountCard({
     return account.is_active;
   });
   const inputRef = useRef<HTMLInputElement>(null);
-  const resetRequestSeq = useRef(0);
 
   const toggleStatsOpen = () => {
     setStatsOpen((prev) => {
@@ -161,17 +153,10 @@ export function AccountCard({
     }
   }, [isEditing]);
 
-  useEffect(() => {
-    if (account.usage && !account.usage.error) {
-      setLastRefresh(new Date());
-    }
-  }, [account.usage]);
-
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
       await onRefresh();
-      void loadResetCredits();
     } finally {
       setIsRefreshing(false);
     }
@@ -222,64 +207,6 @@ export function AccountCard({
   const subscriptionStatus = getSubscriptionStatus(account.subscription_expires_at);
   const compactResetCredits = !account.is_active;
   const hasResetCredits = getResetCreditsDisplayCount(resetCredits) > 0;
-
-  const loadResetCredits = useCallback(async () => {
-    const requestId = ++resetRequestSeq.current;
-
-    if (account.auth_mode !== "chat_g_p_t") {
-      setResetCredits(null);
-      setResetCreditsError(false);
-      return;
-    }
-
-    setResetCreditsLoading(true);
-    try {
-      const credits = await queueResetCreditsCheck(() =>
-        invokeBackend<AccountResetCredits>("get_account_reset_credits", {
-          accountId: account.id,
-        })
-      );
-      if (requestId !== resetRequestSeq.current) return;
-      setResetCredits(credits);
-      setResetCreditsError(false);
-      setResetCreditsFailures(0);
-    } catch (error) {
-      if (requestId !== resetRequestSeq.current) return;
-      console.warn("Could not check reset credits:", error);
-      // Preserve the last confirmed count rather than implying zero resets.
-      setResetCreditsError(true);
-      setResetCreditsFailures((failures) => Math.min(failures + 1, 4));
-    } finally {
-      if (requestId === resetRequestSeq.current) setResetCreditsLoading(false);
-    }
-  }, [account.auth_mode, account.id]);
-
-  useEffect(() => {
-    setResetCredits(null);
-    setResetCreditsError(false);
-    setResetCreditsFailures(0);
-
-    void loadResetCredits();
-    const timer = window.setInterval(() => {
-      void loadResetCredits();
-    }, RESET_CREDITS_REFRESH_INTERVAL_MS);
-
-    return () => {
-      resetRequestSeq.current += 1;
-      window.clearInterval(timer);
-    };
-  }, [loadResetCredits]);
-
-  useEffect(() => {
-    if (!resetCreditsError || resetCreditsFailures < 1 || resetCreditsFailures > 3) return;
-    // Bound transient retries (5m, 15m, 30m); the ordinary 6h poll still runs.
-    const delays = [5, 15, 30] as const;
-    const timer = window.setTimeout(
-      () => void loadResetCredits(),
-      (delays[resetCreditsFailures - 1] ?? 30) * 60 * 1000,
-    );
-    return () => window.clearTimeout(timer);
-  }, [loadResetCredits, resetCreditsError, resetCreditsFailures]);
 
   return (
     <div
@@ -383,16 +310,13 @@ export function AccountCard({
             />
           </div>
         )}
-        {resetCreditsError && (
-          <button
-            type="button"
-            onClick={() => void loadResetCredits()}
-            disabled={resetCreditsLoading}
+        {account.resetCreditsError && (
+          <span
             title="Reset credits could not be checked. Your reset count may be out of date."
-            className="mt-1 text-[11px] text-amber-700 underline decoration-dotted disabled:opacity-50 dark:text-amber-300"
+            className="mt-1 text-[11px] text-amber-700 dark:text-amber-300"
           >
-            {resetCreditsLoading ? "Checking resets…" : "Resets not verified · Retry"}
-          </button>
+            Reset credits could not be verified
+          </span>
         )}
       </div>
 
@@ -512,8 +436,6 @@ export function AccountCard({
         accountId={account.id}
         enabled={account.auth_mode === "chat_g_p_t"}
         open={statsOpen}
-        usage={account.usage}
-        usageLoading={account.usageLoading}
       />
     </div>
   );

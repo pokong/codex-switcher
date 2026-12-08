@@ -370,12 +370,12 @@ mod scheduler {
     use super::{
         due_window, load_state, now_ms, record_warmup, LedgerEntry, RetryBackoff, WindowKind,
     };
-    use crate::api::usage::{get_account_usage, warmup_account};
+    use crate::api::usage::warmup_account;
     use crate::auth::load_accounts;
     use crate::types::{AuthData, UsageInfo};
 
     const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-    /// Usage reported by the UI or the tray poller is reused while this fresh.
+    /// Use a recent result from a manual refresh or login.
     const USAGE_MAX_AGE: Duration = Duration::from_secs(55);
     const STARTED_EVENT: &str = "auto-warmup-started";
     const FINISHED_EVENT: &str = "auto-warmup-finished";
@@ -462,32 +462,9 @@ mod scheduler {
                 continue;
             }
 
-            let usage = match recent_usage(&account.id) {
-                Some(usage) => usage,
-                None => match get_account_usage(&account).await {
-                    Ok(usage) => {
-                        // Feeds the tray labels and RECENT_USAGE.
-                        crate::tray::ingest_usage(app, vec![usage.clone()]);
-                        usage
-                    }
-                    Err(error) => {
-                        back_off(
-                            &account.id,
-                            &account.name,
-                            &format!("Usage check failed: {error}"),
-                        );
-                        continue;
-                    }
-                },
-            };
-            if let Some(error) = &usage.error {
-                back_off(
-                    &account.id,
-                    &account.name,
-                    &format!("Usage check failed: {error}"),
-                );
+            let Some(usage) = recent_usage(&account.id) else {
                 continue;
-            }
+            };
 
             // Re-read toggles and history right before sending: the user may
             // have turned auto warm-up off, or warmed manually, mid-cycle.
