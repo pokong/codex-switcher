@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -10,14 +11,29 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use tokio::runtime::Runtime;
 
 use crate::commands::{
-    add_account_from_auth_json_text, add_account_from_file, cancel_login, check_codex_processes,
+    add_account_from_auth_json_text, add_account_from_file, cancel_login, change_timed_warmup,
+    check_codex_processes,
     complete_login, delete_account, export_accounts_full_encrypted_bytes,
     export_accounts_slim_text, fetch_usage, get_account_usage_stats, get_active_account_info,
     get_masked_account_ids, import_accounts_full_encrypted_bytes, import_accounts_slim_text,
+    initialize_timed_warmup,
     kill_codex_processes, list_accounts, refresh_account_metadata, refresh_all_accounts_usage,
     rename_account, set_masked_account_ids, start_login, switch_account, warmup_account,
     warmup_all_accounts,
 };
+use crate::timed_warmup::{SettingsChange, TimedWarmupSettings};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeTimedWarmupArgs {
+    previous: TimedWarmupSettings,
+    last_fired: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct ChangeTimedWarmupArgs {
+    change: SettingsChange,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +99,12 @@ pub fn run_lan_server(host: &str, port: u16) -> anyhow::Result<()> {
     let server = Server::http(&address)
         .map_err(|err| anyhow::anyhow!("Failed to bind HTTP server on {address}: {err}"))?;
     let runtime = Runtime::new().context("Failed to start async runtime")?;
+    crate::timed_warmup::spawn_scheduler(|summary| {
+        println!(
+            "[TimedWarmup] {}/{} requests succeeded",
+            summary.warmed_accounts, summary.total_accounts
+        );
+    });
     let dist_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("dist");
@@ -163,6 +185,14 @@ async fn invoke_web_command(command: &str, payload: Value) -> Result<Value, Stri
             to_json(warmup_account(args.account_id).await?)
         }
         "warmup_all_accounts" => to_json(warmup_all_accounts().await?),
+        "initialize_timed_warmup" => {
+            let args: InitializeTimedWarmupArgs = parse_args(payload)?;
+            to_json(initialize_timed_warmup(args.previous, args.last_fired)?)
+        }
+        "change_timed_warmup" => {
+            let args: ChangeTimedWarmupArgs = parse_args(payload)?;
+            to_json(change_timed_warmup(args.change)?)
+        }
         "switch_account" => {
             let args: AccountIdArgs = parse_args(payload)?;
             to_json(switch_account(args.account_id).await?)

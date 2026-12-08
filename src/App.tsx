@@ -8,7 +8,7 @@ import { finishForceClose, type DesktopReopenPreference } from "./lib/desktopReo
 import type { CodexClosePreference } from "./lib/codexClosePreference";
 import { useForceCloseCodexProcesses } from "./hooks/useForceCloseCodexProcesses";
 import { AccountCard, AddAccountModal, UpdateChecker, WindowResizeBorders } from "./components";
-import type { AccountWithUsage, CodexProcessInfo, DockDisplayMode, UsageInfo } from "./types";
+import type { AccountWithUsage, CodexProcessInfo, DockDisplayMode, UsageInfo, WarmupSummary } from "./types";
 import {
   exportFullBackupFile,
   importFullBackupFile,
@@ -22,33 +22,11 @@ import {
   THEME_STORAGE_KEY,
   type ThemeMode,
 } from "./lib/theme";
-import {
-  AUTO_WARMUP_ACCOUNTS_STORAGE_KEY,
-  AUTO_WARMUP_ALL_CHANGED_EVENT,
-  AUTO_WARMUP_LEDGER_STORAGE_KEY,
-  TIMED_WARMUP_LEDGER_STORAGE_KEY,
-  normalizeTimedWarmupTimes,
-  readAutoWarmupAllEnabled,
-  readTimedWarmupEnabled,
-  readTimedWarmupTimes,
-  writeAutoWarmupAllEnabled,
-  writeTimedWarmupEnabled,
-  writeTimedWarmupTimes,
-} from "./lib/autoWarmup";
-import {
-  getAutoWarmupWindowKey,
-  getAutoWarmupWindowKind,
-  getDueAutoWarmupWindow,
-  type AutoWarmupWindow,
-  type AutoWarmupWindowKind,
-} from "./lib/autoWarmupPolicy";
+import { readPreviousTimedWarmup, type TimedWarmupChange, type TimedWarmupSettings } from "./lib/timedWarmup";
 import { getTauriWindow } from "./lib/tauriWindow";
 import { readAutoResumeSessions, writeAutoResumeSessions, type RecoveryState, type RecoveryProgress, type RecoveryReport } from "./lib/sessionRecovery";
 import "./App.css";
 
-const AUTO_WARMUP_CHECK_INTERVAL_MS = 30 * 1000;
-const AUTO_WARMUP_RETRY_BACKOFF_MS = 60 * 1000;
-const LIMIT_FULL_THRESHOLD = 99.5;
 const ACCOUNT_SEARCH_THRESHOLD = 8;
 const SWITCH_ACCOUNT_BLOCKED_EVENT = "switch-account-blocked";
 const CLOSE_BEHAVIOR_REQUESTED_EVENT = "close-behavior-requested";
@@ -59,96 +37,9 @@ interface SwitchAccountBlockedPayload {
 interface CloseBehaviorRequestedPayload {
   requestId?: number;
 }
-type AutoWarmupLedger = Record<
-  string,
-  {
-    lastSuccessfulWarmupAt?: number;
-    lastAutoWindowKey?: string;
-    lastAutoWindowKind?: AutoWarmupWindowKind;
-  }
->;
-// Desktop auto warm-ups run in the native scheduler (src-tauri/src/auto_warmup.rs)
-// because macOS suspends this webview while the window is closed to the menu bar.
-const NATIVE_AUTO_WARMUP_STARTED_EVENT = "auto-warmup-started";
-const NATIVE_AUTO_WARMUP_FINISHED_EVENT = "auto-warmup-finished";
-interface NativeAutoWarmupStartedPayload {
-  accountId: string;
-}
-interface NativeAutoWarmupFinishedPayload {
-  accountId: string;
-  accountName: string;
-  kind: AutoWarmupWindowKind;
-  entry: AutoWarmupLedger[string] | null;
-  error: string | null;
-}
 const isMacOs =
   typeof navigator !== "undefined" &&
   /(Mac|iPhone|iPod|iPad)/i.test(navigator.userAgent);
-
-function readStoredStringArray(key: string): string[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(key) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function readStoredAutoWarmupLedger(): AutoWarmupLedger {
-  if (typeof window === "undefined") return {};
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(AUTO_WARMUP_LEDGER_STORAGE_KEY) ?? "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-
-    const entries: Array<[string, AutoWarmupLedger[string]]> = [];
-    for (const [accountId, value] of Object.entries(parsed)) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-
-      const entry: AutoWarmupLedger[string] = {};
-      if (
-        "lastSuccessfulWarmupAt" in value &&
-        typeof value.lastSuccessfulWarmupAt === "number"
-      ) {
-        entry.lastSuccessfulWarmupAt = value.lastSuccessfulWarmupAt;
-      }
-      if ("lastAutoWindowKey" in value && typeof value.lastAutoWindowKey === "string") {
-        entry.lastAutoWindowKey = value.lastAutoWindowKey;
-      }
-      if (
-        "lastAutoWindowKind" in value &&
-        (value.lastAutoWindowKind === "session" || value.lastAutoWindowKind === "weekly")
-      ) {
-        entry.lastAutoWindowKind = value.lastAutoWindowKind;
-      }
-
-      if (Object.keys(entry).length > 0) entries.push([accountId, entry]);
-    }
-    return Object.fromEntries(entries);
-  } catch {
-    return {};
-  }
-}
-
-function readStoredTimedWarmupLedger(): Record<string, string> {
-  if (typeof window === "undefined") return {};
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(TIMED_WARMUP_LEDGER_STORAGE_KEY) ?? "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter(
-        (entry): entry is [string, string] =>
-          typeof entry[0] === "string" && typeof entry[1] === "string"
-      )
-    );
-  } catch {
-    return {};
-  }
-}
-
-function isLimitFull(usedPercent: number | null | undefined): boolean {
-  return usedPercent !== null && usedPercent !== undefined && usedPercent >= LIMIT_FULL_THRESHOLD;
-}
 
 function getPreferredUsedPercent(usage: UsageInfo | undefined): number | null | undefined {
   return usage?.primary_used_percent ?? usage?.secondary_used_percent;
@@ -218,26 +109,14 @@ function App() {
     message: string;
     isError: boolean;
   } | null>(null);
-  const [autoWarmupAllEnabled, setAutoWarmupAllEnabled] = useState(() => {
-    return readAutoWarmupAllEnabled();
-  });
-  const [autoWarmupAccountIds, setAutoWarmupAccountIds] = useState<Set<string>>(
-    () => new Set(readStoredStringArray(AUTO_WARMUP_ACCOUNTS_STORAGE_KEY))
-  );
-  const [autoWarmupLedger, setAutoWarmupLedger] =
-    useState<AutoWarmupLedger>(() => readStoredAutoWarmupLedger());
-  const [autoWarmupRunningIds, setAutoWarmupRunningIds] = useState<Set<string>>(
-    new Set()
-  );
-  const [timedWarmupEnabled, setTimedWarmupEnabled] = useState(() =>
-    readTimedWarmupEnabled()
-  );
-  const [timedWarmupTimes, setTimedWarmupTimes] = useState<string[]>(() =>
-    readTimedWarmupTimes()
-  );
+  const [timedWarmup, setTimedWarmup] = useState<TimedWarmupSettings | null>(null);
+  const [savingTimedWarmup, setSavingTimedWarmup] = useState(false);
+  const savingTimedWarmupRef = useRef(false);
   const [isTimedWarmupOpen, setIsTimedWarmupOpen] = useState(false);
-  const [timedWarmupRunning, setTimedWarmupRunning] = useState(false);
   const [timedWarmupDraft, setTimedWarmupDraft] = useState("");
+  const timedWarmupTimes = timedWarmup?.times ?? [];
+  const timedWarmupAccountIds = new Set(timedWarmup?.accountIds);
+  const timedWarmupAccountCount = accounts.filter(({ id }) => timedWarmupAccountIds.has(id)).length;
   const [maskedAccounts, setMaskedAccounts] = useState<Set<string>>(new Set());
   const [accountSearchQuery, setAccountSearchQuery] = useState("");
   const [isAccountSearchOpen, setIsAccountSearchOpen] = useState(false);
@@ -283,127 +162,12 @@ function App() {
   const [closeBehaviorPromptOpen, setCloseBehaviorPromptOpen] = useState(false);
   const [closeBehaviorDontAskAgain, setCloseBehaviorDontAskAgain] = useState(false);
   const [isCompletingCloseBehavior, setIsCompletingCloseBehavior] = useState(false);
-  const accountsRef = useRef(accounts);
-  const autoWarmupAccountIdsRef = useRef(autoWarmupAccountIds);
-  const autoWarmupLedgerRef = useRef(autoWarmupLedger);
-  const autoWarmupRunningIdsRef = useRef(autoWarmupRunningIds);
-  const autoWarmupRetryAfterRef = useRef<Record<string, number>>({});
-  const timedWarmupRunningRef = useRef(timedWarmupRunning);
-  // Tracks the last calendar date (YYYY-MM-DD) each scheduled time fired on,
-  // so each time triggers at most once per day.
-  const timedWarmupLastFireRef = useRef<Record<string, string>>(readStoredTimedWarmupLedger());
-
-  useEffect(() => {
-    accountsRef.current = accounts;
-  }, [accounts]);
 
   useEffect(() => {
     if (!isAccountSearchEnabled && accountSearchQuery) {
       setAccountSearchQuery("");
     }
   }, [accountSearchQuery, isAccountSearchEnabled]);
-
-  useEffect(() => {
-    autoWarmupAccountIdsRef.current = autoWarmupAccountIds;
-  }, [autoWarmupAccountIds]);
-
-  useEffect(() => {
-    autoWarmupRunningIdsRef.current = autoWarmupRunningIds;
-  }, [autoWarmupRunningIds]);
-
-  useEffect(() => {
-    timedWarmupRunningRef.current = timedWarmupRunning;
-  }, [timedWarmupRunning]);
-
-  useEffect(() => {
-    try {
-      writeTimedWarmupEnabled(timedWarmupEnabled);
-    } catch {
-      // Ignore storage errors; timed warm-up still works for the current session.
-    }
-  }, [timedWarmupEnabled]);
-
-  useEffect(() => {
-    try {
-      writeTimedWarmupTimes(timedWarmupTimes);
-    } catch {
-      // Ignore storage errors; timed warm-up still works for the current session.
-    }
-  }, [timedWarmupTimes]);
-
-  useEffect(() => {
-    if (loading || error) return;
-
-    const validAccountIds = new Set(accounts.map((account) => account.id));
-
-    setAutoWarmupAccountIds((prev) => {
-      const next = new Set(Array.from(prev).filter((id) => validAccountIds.has(id)));
-      return next.size === prev.size ? prev : next;
-    });
-
-    setAutoWarmupLedger((prev) => {
-      const next = Object.fromEntries(
-        Object.entries(prev).filter(([accountId]) => validAccountIds.has(accountId))
-      );
-      return Object.keys(next).length === Object.keys(prev).length ? prev : next;
-    });
-
-    for (const accountId of Object.keys(autoWarmupRetryAfterRef.current)) {
-      if (!validAccountIds.has(accountId)) {
-        delete autoWarmupRetryAfterRef.current[accountId];
-      }
-    }
-  }, [accounts, error, loading]);
-
-  useEffect(() => {
-    autoWarmupLedgerRef.current = autoWarmupLedger;
-    try {
-      window.localStorage.setItem(
-        AUTO_WARMUP_LEDGER_STORAGE_KEY,
-        JSON.stringify(autoWarmupLedger)
-      );
-    } catch {
-      // Ignore storage errors; auto warm-up still works for the current session.
-    }
-  }, [autoWarmupLedger]);
-
-  useEffect(() => {
-    try {
-      writeAutoWarmupAllEnabled(autoWarmupAllEnabled);
-    } catch {
-      // Ignore storage errors; auto warm-up still works for the current session.
-    }
-
-    if (isTauriRuntime()) {
-      void import("@tauri-apps/api/event")
-        .then(({ emit }) => emit(AUTO_WARMUP_ALL_CHANGED_EVENT, autoWarmupAllEnabled))
-        .catch((err) => console.error("Failed to sync tray auto warm-up:", err));
-      // The ledger rides along so history from older builds migrates in the
-      // same write that enables the native scheduler (newer entries win).
-      void invokeBackend("set_auto_warmup_config", {
-        enabledAll: autoWarmupAllEnabled,
-        ledger: autoWarmupLedgerRef.current,
-      }).catch((err) => console.error("Failed to sync native auto warm-up:", err));
-    }
-  }, [autoWarmupAllEnabled]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        AUTO_WARMUP_ACCOUNTS_STORAGE_KEY,
-        JSON.stringify(Array.from(autoWarmupAccountIds))
-      );
-    } catch {
-      // Ignore storage errors; auto warm-up still works for the current session.
-    }
-
-    if (isTauriRuntime()) {
-      void invokeBackend("set_auto_warmup_config", {
-        accountIds: Array.from(autoWarmupAccountIds),
-        ledger: autoWarmupLedgerRef.current,
-      }).catch((err) => console.error("Failed to sync native auto warm-up:", err));
-    }
-  }, [autoWarmupAccountIds]);
 
   const handleTitlebarDrag = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -646,25 +410,6 @@ function App() {
     }
   }, []);
 
-  const markSuccessfulWarmup = useCallback(
-    (accountId: string, timestamp = Date.now(), window?: AutoWarmupWindow) => {
-      delete autoWarmupRetryAfterRef.current[accountId];
-      setAutoWarmupLedger((prev) => ({
-        ...prev,
-        [accountId]: {
-          lastSuccessfulWarmupAt: timestamp,
-          ...(window
-            ? {
-                lastAutoWindowKey: getAutoWarmupWindowKey(window),
-                lastAutoWindowKind: window.kind,
-              }
-            : {}),
-        },
-      }));
-    },
-    []
-  );
-
   const {
     forceCloseConfirmOpen,
     setForceCloseConfirmOpen,
@@ -697,7 +442,6 @@ function App() {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    let unlistenAutoWarmup: (() => void) | undefined;
     let unlistenCloseBehavior: (() => void) | undefined;
 
     void (async () => {
@@ -737,14 +481,6 @@ function App() {
           );
         }
       );
-      unlistenAutoWarmup = await listen<boolean>(
-        AUTO_WARMUP_ALL_CHANGED_EVENT,
-        ({ payload }) => {
-          if (typeof payload === "boolean") {
-            setAutoWarmupAllEnabled(payload);
-          }
-        }
-      );
       unlistenCloseBehavior = await listen<CloseBehaviorRequestedPayload>(
         CLOSE_BEHAVIOR_REQUESTED_EVENT,
         ({ payload }) => {
@@ -760,7 +496,6 @@ function App() {
 
     return () => {
       unlisten?.();
-      unlistenAutoWarmup?.();
       unlistenCloseBehavior?.();
     };
   }, [checkProcesses, formatWarmupError, setForceCloseConfirmOpen, showWarmupToast, switchAccount]);
@@ -882,7 +617,6 @@ function App() {
     try {
       setWarmingUpId(accountId);
       await warmupAccount(accountId);
-      markSuccessfulWarmup(accountId);
       showWarmupToast(`已为 ${accountName} 发送预热请求。`);
     } catch (err) {
       console.error("Failed to warm up account:", err);
@@ -904,14 +638,6 @@ function App() {
         return;
       }
 
-      const warmedAt = Date.now();
-      const failedAccountIds = new Set(summary.failed_account_ids);
-      accounts.forEach((account) => {
-        if (!failedAccountIds.has(account.id)) {
-          markSuccessfulWarmup(account.id, warmedAt);
-        }
-      });
-
       if (summary.failed_account_ids.length === 0) {
         showWarmupToast(
           `已为全部 ${summary.warmed_accounts} 个账号发送预热请求。`
@@ -930,299 +656,71 @@ function App() {
     }
   };
 
-  const toggleAutoWarmupAccount = (accountId: string) => {
-    setAutoWarmupAccountIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(accountId)) {
-        next.delete(accountId);
-      } else {
-        next.add(accountId);
-      }
-      return next;
-    });
-  };
-
-  const getDueAutoWarmupForAccount = useCallback(
-    (accountId: string, usage: UsageInfo | undefined) => {
-      return getDueAutoWarmupWindow(usage, autoWarmupLedgerRef.current[accountId]);
-    },
-    []
-  );
-
-  const formatWindowDuration = (minutes: number | null | undefined): string => {
-    if (!minutes || minutes <= 0) return "";
-    if (minutes < 24 * 60) {
-      return `${Math.ceil(minutes / 60)} 小时`;
+  const loadTimedWarmupSettings = useCallback(async () => {
+    if (savingTimedWarmupRef.current) return;
+    savingTimedWarmupRef.current = true;
+    setSavingTimedWarmup(true);
+    try {
+      const settings = await invokeBackend<TimedWarmupSettings>("initialize_timed_warmup", readPreviousTimedWarmup());
+      setTimedWarmup(settings);
+    } catch (err) {
+      console.error("Failed to load timed warm-up settings:", err);
+      showWarmupToast("无法加载定时预热设置。", true);
+    } finally {
+      savingTimedWarmupRef.current = false;
+      setSavingTimedWarmup(false);
     }
-    return `${Math.ceil(minutes / (24 * 60))} 天`;
-  };
-
-  const getAutoWarmupLabel = useCallback(
-    (
-      usage: UsageInfo | undefined,
-      isEnabled: boolean,
-      isRunning: boolean
-    ) => {
-      if (isRunning) return "正在预热…";
-      if (!isEnabled) return "关";
-      if (!usage || usage.error) return "开";
-
-      const windowKind = getAutoWarmupWindowKind(usage);
-      if (windowKind === "session" && isLimitFull(usage.secondary_used_percent)) {
-        const weeklyDuration = formatWindowDuration(usage.secondary_window_minutes);
-        return weeklyDuration ? `等待 ${weeklyDuration} 额度重置` : "等待额度重置";
-      }
-      if (windowKind === "session") {
-        return formatWindowDuration(usage.primary_window_minutes) || "5 小时";
-      }
-      if (windowKind === "weekly") {
-        return formatWindowDuration(usage.secondary_window_minutes) || "7 天";
-      }
-
-      return "开";
-    },
-    []
-  );
-
-  const headerAutoWarmupLabel = useMemo(() => {
-    if (autoWarmupRunningIds.size > 0) return "正在自动预热…";
-    return autoWarmupAllEnabled || autoWarmupAccountIds.size > 0
-      ? "开启"
-      : "关闭";
-  }, [autoWarmupAccountIds.size, autoWarmupAllEnabled, autoWarmupRunningIds]);
-
-  const backOffAutoWarmupRetry = useCallback((accountId: string) => {
-    autoWarmupRetryAfterRef.current[accountId] =
-      Date.now() + AUTO_WARMUP_RETRY_BACKOFF_MS;
-  }, []);
-
-  const runAutoWarmupForAccount = useCallback(
-    async (accountId: string, accountName: string, window: AutoWarmupWindow) => {
-      setAutoWarmupRunningIds((prev) => new Set(prev).add(accountId));
-
-      try {
-        await warmupAccount(accountId);
-        markSuccessfulWarmup(accountId, Date.now(), window);
-        const modeLabel = window.kind === "session" ? "5 小时" : "每周";
-        showWarmupToast(`已为 ${accountName} 发送${modeLabel}额度的自动预热请求。`);
-      } catch (err) {
-        console.error("Auto warm-up failed:", err);
-        backOffAutoWarmupRetry(accountId);
-        showWarmupToast(
-          `${accountName} 自动预热失败：${formatWarmupError(err)}`,
-          true
-        );
-      } finally {
-        setAutoWarmupRunningIds((prev) => {
-          const next = new Set(prev);
-          next.delete(accountId);
-          return next;
-        });
-      }
-    },
-    [
-      backOffAutoWarmupRetry,
-      formatWarmupError,
-      markSuccessfulWarmup,
-      showWarmupToast,
-      warmupAccount,
-    ]
-  );
-
-  // Mirror the native scheduler's progress (it keeps running while this
-  // webview is suspended, so these events may arrive late, after a wake-up).
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-
-    void (async () => {
-      const { listen } = await import("@tauri-apps/api/event");
-      const unlistenStarted = await listen<NativeAutoWarmupStartedPayload>(
-        NATIVE_AUTO_WARMUP_STARTED_EVENT,
-        ({ payload }) => {
-          setAutoWarmupRunningIds((prev) => new Set(prev).add(payload.accountId));
-        }
-      );
-      const unlistenFinished = await listen<NativeAutoWarmupFinishedPayload>(
-        NATIVE_AUTO_WARMUP_FINISHED_EVENT,
-        ({ payload }) => {
-          setAutoWarmupRunningIds((prev) => {
-            const next = new Set(prev);
-            next.delete(payload.accountId);
-            return next;
-          });
-
-          if (payload.error) {
-            showWarmupToast(
-              `${payload.accountName} 自动预热失败：${payload.error}`,
-              true
-            );
-            return;
-          }
-
-          const entry = payload.entry;
-          if (entry) {
-            setAutoWarmupLedger((prev) => ({ ...prev, [payload.accountId]: entry }));
-          }
-          const modeLabel = payload.kind === "session" ? "5 小时" : "每周";
-          showWarmupToast(`已为 ${payload.accountName} 发送${modeLabel}额度的自动预热请求。`);
-        }
-      );
-
-      if (disposed) {
-        unlistenStarted();
-        unlistenFinished();
-      } else {
-        unlisteners.push(unlistenStarted, unlistenFinished);
-      }
-    })();
-
-    return () => {
-      disposed = true;
-      unlisteners.forEach((unlisten) => unlisten());
-    };
   }, [showWarmupToast]);
 
   useEffect(() => {
-    // The desktop app hands auto warm-up to the native scheduler.
-    if (isTauriRuntime()) return;
-    if (!autoWarmupAllEnabled && autoWarmupAccountIds.size === 0) return;
-
-    const checkAutoWarmup = () => {
-      for (const account of accountsRef.current) {
-        const autoEnabled =
-          autoWarmupAllEnabled || autoWarmupAccountIdsRef.current.has(account.id);
-        if (
-          !autoEnabled ||
-          account.auth_mode === "api_key" ||
-          account.usageLoading ||
-          autoWarmupRunningIdsRef.current.has(account.id)
-        ) continue;
-
-        const retryAfter = autoWarmupRetryAfterRef.current[account.id];
-        if (retryAfter && Date.now() < retryAfter) continue;
-
-        const window = getDueAutoWarmupForAccount(account.id, account.usage);
-        if (window) void runAutoWarmupForAccount(account.id, account.name, window);
-      }
-    };
-
-    const interval = window.setInterval(
-      checkAutoWarmup,
-      AUTO_WARMUP_CHECK_INTERVAL_MS
-    );
-
-    return () => window.clearInterval(interval);
-  }, [
-    autoWarmupAccountIds.size,
-    autoWarmupAllEnabled,
-    getDueAutoWarmupForAccount,
-    runAutoWarmupForAccount,
-  ]);
-
-  const runTimedWarmup = useCallback(async (targets: AccountWithUsage[]) => {
-    setTimedWarmupRunning(true);
-    try {
-      const warmedAt = Date.now();
-      let warmed = 0;
-      let failed = 0;
-      for (const account of targets) {
-        try {
-          await warmupAccount(account.id);
-          markSuccessfulWarmup(account.id, warmedAt);
-          warmed += 1;
-        } catch (err) {
-          console.error("Timed warm-up failed:", err);
-          failed += 1;
-        }
-      }
-
-      if (failed === 0) {
-        showWarmupToast(
-          `已为 ${warmed} 个账号发送定时预热请求。`
-        );
-      } else {
-        showWarmupToast(`定时预热完成，成功 ${warmed} 个，失败 ${failed} 个。`, true);
-      }
-    } finally {
-      setTimedWarmupRunning(false);
-    }
-  }, [markSuccessfulWarmup, showWarmupToast, warmupAccount]);
+    void loadTimedWarmupSettings();
+  }, [loadTimedWarmupSettings]);
 
   useEffect(() => {
-    if (!timedWarmupEnabled || timedWarmupTimes.length === 0) return;
-
-    const checkTimedWarmup = () => {
-      if (timedWarmupRunningRef.current) return;
-
-      const now = new Date();
-      const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
-      const currentTime = `${String(now.getHours()).padStart(2, "0")}:${String(
-        now.getMinutes()
-      ).padStart(2, "0")}`;
-
-      // Only fire during the scheduled minute itself; a missed time (e.g. while
-      // asleep) is skipped rather than warmed late at the wrong moment.
-      if (!timedWarmupTimes.includes(currentTime)) return;
-      if (timedWarmupLastFireRef.current[currentTime] === todayKey) return;
-      const targets = accountsRef.current.filter(
-        ({ usage, usageLoading }) =>
-          usage && !usageLoading && !usage.error && !isLimitFull(usage.secondary_used_percent)
-      );
-      if (targets.length === 0) return;
-
-      // Mark before running so a slow warm-up can't double-fire on the next tick.
-      timedWarmupLastFireRef.current[currentTime] = todayKey;
-      try {
-        window.localStorage.setItem(
-          TIMED_WARMUP_LEDGER_STORAGE_KEY,
-          JSON.stringify(timedWarmupLastFireRef.current)
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(async ({ listen }) => {
+      const stop = await listen<WarmupSummary>("timed-warmup-finished", ({ payload }) => {
+        const failed = payload.failed_account_ids.length;
+        showWarmupToast(
+          "定时预热完成，成功 " + payload.warmed_accounts + " 个，失败 " + failed + " 个。",
+          failed > 0
         );
-      } catch {
-        // Ignore storage errors; timed warm-up still works for the current session.
-      }
-      void runTimedWarmup(targets);
+      });
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch((err) => console.error("Failed to listen for timed warm-up results:", err));
+    return () => {
+      disposed = true;
+      unlisten?.();
     };
+  }, [showWarmupToast]);
 
-    checkTimedWarmup();
-    const interval = window.setInterval(
-      checkTimedWarmup,
-      AUTO_WARMUP_CHECK_INTERVAL_MS
-    );
+  const changeTimedWarmup = async (change: TimedWarmupChange) => {
+    if (!timedWarmup || savingTimedWarmupRef.current) return;
+    savingTimedWarmupRef.current = true;
+    setSavingTimedWarmup(true);
+    try {
+      const settings = await invokeBackend<TimedWarmupSettings>("change_timed_warmup", { change });
+      setTimedWarmup(settings);
+      if (change.kind === "addTime") setTimedWarmupDraft("");
+    } catch (err) {
+      console.error("Failed to save timed warm-up settings:", err);
+      showWarmupToast("无法保存定时预热设置。", true);
+    } finally {
+      savingTimedWarmupRef.current = false;
+      setSavingTimedWarmup(false);
+    }
+  };
 
-    return () => window.clearInterval(interval);
-  }, [
-    timedWarmupEnabled,
-    timedWarmupTimes,
-    runTimedWarmup,
-  ]);
+  const handleAddTimedWarmupTime = () => {
+    if (timedWarmupDraft) void changeTimedWarmup({ kind: "addTime", time: timedWarmupDraft });
+  };
 
-  const handleAddTimedWarmupTime = useCallback(() => {
-    const normalized = normalizeTimedWarmupTimes([timedWarmupDraft]);
-    if (normalized.length === 0) return;
-    setTimedWarmupTimes((prev) =>
-      normalizeTimedWarmupTimes([...prev, normalized[0]])
-    );
-    setTimedWarmupDraft("");
-  }, [timedWarmupDraft]);
-
-  const handleRemoveTimedWarmupTime = useCallback((time: string) => {
-    setTimedWarmupTimes((prev) => prev.filter((entry) => entry !== time));
-  }, []);
-
-  const timedWarmupLabel = useMemo(() => {
-    if (timedWarmupRunning) return "正在定时预热…";
-    if (!timedWarmupEnabled || timedWarmupTimes.length === 0) return "关闭";
-
-    const now = new Date();
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
-    const upcoming = timedWarmupTimes.find((time) => {
-      const [hours, minutes] = time.split(":").map(Number);
-      return hours * 60 + minutes > nowMinutes;
-    });
-    return `下次 ${upcoming ?? timedWarmupTimes[0]}`;
-  }, [timedWarmupEnabled, timedWarmupRunning, timedWarmupTimes]);
+  const now = new Date();
+  const clockTime = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const nextTimedWarmup = timedWarmupTimes.find((time) => time > clockTime) ?? timedWarmupTimes[0];
 
   const handleExportSlimText = async () => {
     setConfigModalMode("slim_export");
@@ -1649,38 +1147,20 @@ function App() {
                     <button
                       onClick={() => {
                         setIsNavMenuOpen(false);
-                        setAutoWarmupAllEnabled((prev) => !prev);
-                      }}
-                      disabled={accounts.length === 0}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 disabled:opacity-50 dark:text-white dark:hover:bg-neutral-900"
-                    >
-                      <span>自动预热</span>
-                      <span
-                        className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                          autoWarmupAllEnabled
-                            ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
-                            : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
-                        }`}
-                      >
-                        {headerAutoWarmupLabel}
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        setIsNavMenuOpen(false);
                         setIsTimedWarmupOpen((prev) => !prev);
+                        if (!isTimedWarmupOpen) void loadTimedWarmupSettings();
                       }}
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 dark:text-white dark:hover:bg-neutral-900"
                     >
                       <span>定时预热</span>
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                          timedWarmupEnabled
+                          timedWarmupTimes.length > 0 && timedWarmupAccountCount > 0
                             ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
                             : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
                         }`}
                       >
-                        {timedWarmupLabel}
+                        {!nextTimedWarmup ? "未设时间" : timedWarmupAccountCount === 0 ? "未选择账号" : `下次 ${nextTimedWarmup}`}
                       </span>
                     </button>
                     <button
@@ -1699,15 +1179,8 @@ function App() {
                 )}
                 {isTimedWarmupOpen && (
                   <div className="absolute right-0 z-20 mt-2 w-64 rounded-lg border border-gray-200 bg-white p-3 shadow-lg dark:border-gray-700 dark:bg-gray-900">
-                    <label className="flex items-center justify-between text-sm font-medium text-gray-800 dark:text-gray-100">
-                      <span>定时预热</span>
-                      <input
-                        type="checkbox"
-                        checked={timedWarmupEnabled}
-                        onChange={(e) => setTimedWarmupEnabled(e.target.checked)}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
+                    <p className="text-sm font-medium text-gray-800 dark:text-gray-100">定时预热</p>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">到点只预热已开启 ♻ 的账号。</p>
                     <div className="mt-3 space-y-1">
                       {timedWarmupTimes.length === 0 ? (
                         <p className="text-xs italic text-gray-400 dark:text-gray-500">
@@ -1723,9 +1196,10 @@ function App() {
                               {time}
                             </span>
                             <button
-                              onClick={() => handleRemoveTimedWarmupTime(time)}
+                              onClick={() => void changeTimedWarmup({ kind: "removeTime", time })}
+                              disabled={savingTimedWarmup}
                               className="text-gray-400 transition-colors hover:text-red-500"
-                              title={`Remove ${time}`}
+                              title={"移除 " + time}
                             >
                               ✕
                             </button>
@@ -1746,7 +1220,7 @@ function App() {
                       />
                       <button
                         onClick={handleAddTimedWarmupTime}
-                        disabled={!timedWarmupDraft}
+                        disabled={!timedWarmupDraft || !timedWarmup || savingTimedWarmup}
                         className="h-8 rounded-md bg-gray-900 px-3 text-xs font-semibold text-white transition-colors hover:bg-gray-800 disabled:opacity-50 dark:bg-black dark:hover:bg-neutral-900"
                       >
                         添加
@@ -1934,23 +1408,16 @@ function App() {
                     switching={switchingId === activeAccount.id}
                     switchDisabled={switchingId !== null || isForceClosingCodex}
                     codexRunning={hasRunningProcesses ?? false}
-                    warmingUp={
-                      isWarmingAll ||
-                      warmingUpId === activeAccount.id ||
-                      autoWarmupRunningIds.has(activeAccount.id)
-                    }
+                    warmingUp={isWarmingAll || warmingUpId === activeAccount.id}
                     masked={maskedAccounts.has(activeAccount.id)}
                     onToggleMask={() => toggleMask(activeAccount.id)}
-                    autoWarmupEnabled={
-                      autoWarmupAllEnabled || autoWarmupAccountIds.has(activeAccount.id)
-                    }
-                    autoWarmupManagedByAll={autoWarmupAllEnabled}
-                    autoWarmupLabel={getAutoWarmupLabel(
-                      activeAccount.usage,
-                      autoWarmupAllEnabled || autoWarmupAccountIds.has(activeAccount.id),
-                      autoWarmupRunningIds.has(activeAccount.id)
-                    )}
-                    onToggleAutoWarmup={() => toggleAutoWarmupAccount(activeAccount.id)}
+                    timedWarmupEnabled={timedWarmupAccountIds.has(activeAccount.id)}
+                    timedWarmupSaving={!timedWarmup || savingTimedWarmup}
+                    onToggleTimedWarmup={() => void changeTimedWarmup({
+                      kind: "setAccount",
+                      accountId: activeAccount.id,
+                      enabled: !timedWarmupAccountIds.has(activeAccount.id),
+                    })}
                   />
                 </section>
               )}
@@ -2031,23 +1498,16 @@ function App() {
                       switching={switchingId === account.id}
                       switchDisabled={switchingId !== null || isForceClosingCodex}
                       codexRunning={hasRunningProcesses ?? false}
-                      warmingUp={
-                        isWarmingAll ||
-                        warmingUpId === account.id ||
-                        autoWarmupRunningIds.has(account.id)
-                      }
+                      warmingUp={isWarmingAll || warmingUpId === account.id}
                       masked={maskedAccounts.has(account.id)}
                       onToggleMask={() => toggleMask(account.id)}
-                      autoWarmupEnabled={
-                        autoWarmupAllEnabled || autoWarmupAccountIds.has(account.id)
-                      }
-                      autoWarmupManagedByAll={autoWarmupAllEnabled}
-                      autoWarmupLabel={getAutoWarmupLabel(
-                        account.usage,
-                        autoWarmupAllEnabled || autoWarmupAccountIds.has(account.id),
-                        autoWarmupRunningIds.has(account.id)
-                      )}
-                      onToggleAutoWarmup={() => toggleAutoWarmupAccount(account.id)}
+                      timedWarmupEnabled={timedWarmupAccountIds.has(account.id)}
+                      timedWarmupSaving={!timedWarmup || savingTimedWarmup}
+                      onToggleTimedWarmup={() => void changeTimedWarmup({
+                        kind: "setAccount",
+                        accountId: account.id,
+                        enabled: !timedWarmupAccountIds.has(account.id),
+                      })}
                     />
                   ))}
                 </div>

@@ -20,10 +20,9 @@ interface AccountCardProps {
   warmingUp?: boolean;
   masked?: boolean;
   onToggleMask?: () => void;
-  autoWarmupEnabled?: boolean;
-  autoWarmupManagedByAll?: boolean;
-  autoWarmupLabel?: string;
-  onToggleAutoWarmup?: () => void;
+  timedWarmupEnabled?: boolean;
+  timedWarmupSaving?: boolean;
+  onToggleTimedWarmup?: () => void;
 }
 
 function formatLastRefresh(date: Date | null): string {
@@ -107,10 +106,9 @@ export function AccountCard({
   warmingUp,
   masked = false,
   onToggleMask,
-  autoWarmupEnabled = false,
-  autoWarmupManagedByAll = false,
-  autoWarmupLabel,
-  onToggleAutoWarmup,
+  timedWarmupEnabled = false,
+  timedWarmupSaving = false,
+  onToggleTimedWarmup,
 }: AccountCardProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const lastRefresh = account.usageUpdatedAt ? new Date(account.usageUpdatedAt) : null;
@@ -379,26 +377,21 @@ export function AccountCard({
         >
           ⚡
         </button>
-        {onToggleAutoWarmup && (
+        {onToggleTimedWarmup && (
           <button
-            onClick={onToggleAutoWarmup}
-            disabled={autoWarmupManagedByAll}
+            onClick={onToggleTimedWarmup}
+            disabled={timedWarmupSaving}
+            aria-pressed={timedWarmupEnabled}
             className={`px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-              autoWarmupEnabled
+              timedWarmupEnabled
                 ? "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300"
                 : "bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300"
             } disabled:opacity-60`}
-            title={
-              autoWarmupManagedByAll
-                ? "已为所有账号开启自动预热"
-                : autoWarmupEnabled
-                  ? "关闭此账号的自动预热"
-                : "开启此账号的自动预热"
-            }
+            title={timedWarmupEnabled ? "取消此账号的定时预热" : "让此账号参与定时预热"}
           >
             <span className="flex items-center gap-1">
               <span>♻</span>
-              <span>{autoWarmupLabel ?? (autoWarmupEnabled ? "开" : "关")}</span>
+              <span>{timedWarmupEnabled ? "定时开" : "定时关"}</span>
             </span>
           </button>
         )}

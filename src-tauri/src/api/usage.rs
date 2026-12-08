@@ -87,9 +87,17 @@ pub async fn get_account_usage(account: &StoredAccount) -> Result<UsageInfo> {
 
 /// Send a minimal authenticated request to warm up account traffic paths.
 pub async fn warmup_account(account: &StoredAccount) -> Result<()> {
+    warmup(account, true).await
+}
+
+pub async fn warmup_account_once(account: &StoredAccount) -> Result<()> {
+    warmup(account, false).await
+}
+
+async fn warmup(account: &StoredAccount, retry_unauthorized: bool) -> Result<()> {
     match &account.auth_data {
         AuthData::ApiKey { key } => warmup_with_api_key(key).await,
-        AuthData::ChatGPT { .. } => warmup_with_chatgpt_auth(account).await,
+        AuthData::ChatGPT { .. } => warmup_with_chatgpt_auth(account, retry_unauthorized).await,
     }
 }
 
@@ -193,7 +201,7 @@ async fn parse_usage_response(
     Ok(usage)
 }
 
-async fn warmup_with_chatgpt_auth(account: &StoredAccount) -> Result<()> {
+async fn warmup_with_chatgpt_auth(account: &StoredAccount, retry_unauthorized: bool) -> Result<()> {
     let fresh_account = ensure_chatgpt_tokens_fresh(account).await?;
     let (access_token, chatgpt_account_id) = extract_chatgpt_auth(&fresh_account)?;
 
@@ -202,7 +210,7 @@ async fn warmup_with_chatgpt_auth(account: &StoredAccount) -> Result<()> {
     // Only refresh tokens on 401 (genuinely expired). A 403 is a Cloudflare
     // challenge and does not indicate stale tokens — refreshing on 403 burns
     // the refresh token and causes a refresh_token_reused error on the next call.
-    if response.status() == StatusCode::UNAUTHORIZED {
+    if retry_unauthorized && response.status() == StatusCode::UNAUTHORIZED {
         println!(
             "[Warmup] Unauthorized for account {}, refreshing token and retrying once",
             fresh_account.name

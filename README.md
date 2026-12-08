@@ -195,17 +195,16 @@ Dock mode.
 A warm-up sends one minimal request to an account so its current usage window
 has activity before you need it.
 
-- **Manual** – warm up a single or all accounts, from the main window or tray menu.
-- **Automatic** – when enabled (per account or for all), the app uses recent
-  usage from a manual refresh or sign-in to detect a fresh 5-hour or weekly
-  window. It warms the account if the available usage shows it is eligible.
+- **Manual** – warm up a single account or all accounts from the main window.
 - **Timed** – pick specific times of day (e.g. `08:00`, `13:00`, `18:00`) from
-  the **Timed** control in the main window. At each time the app warms accounts
-  whose saved usage shows that their weekly limit is available.
+  the **Timed** control in the main window. Use ♻ on each account card to select
+  the accounts that participate. At each configured time the app sends one
+  warm-up request per selected account. Usage and account details are fetched
+  separately when signing in or manually refreshing.
 
-Timed warm-up checks the schedule every 30 seconds, runs each configured minute
-only once per day, and skips missed times if the machine was asleep instead of
-warming accounts late.
+The desktop app or LAN server checks its local time in the background. Each
+configured minute runs once per day while the app or server is running and the
+machine is awake.
 
 On macOS you can keep the machine awake with the built-in `caffeinate` command,
 which stops automatically when the app quits:
