@@ -53,7 +53,7 @@ export function UpdateChecker() {
       if (manualRequestedRef.current) {
         setStatus({
           kind: "error",
-          message: err instanceof Error ? err.message : String(err),
+          message: "无法获取个人仓库的更新信息，本次检查已结束。",
         });
       } else {
         setStatus({ kind: "idle" });
@@ -95,9 +95,8 @@ export function UpdateChecker() {
       if (!isTauriRuntime()) return;
       await installUpdate(update, setStatus);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       console.error("Update install failed:", err);
-      setStatus({ kind: "error", message });
+      setStatus({ kind: "error", message: "下载、校验或安装失败，本次更新已中止。" });
     }
   };
 
@@ -131,20 +130,20 @@ export function UpdateChecker() {
         {status.kind === "checking" && (
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-medium text-gray-900 dark:text-gray-100" role="status">
-              Checking for updates...
+              正在检查更新…
             </p>
             <button type="button" onClick={() => setDismissed(true)} className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300">
-              Dismiss
+              关闭
             </button>
           </div>
         )}
         {status.kind === "up-to-date" && (
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-medium text-gray-900 dark:text-gray-100" role="status">
-              Codex Switcher is up to date.
+              Codex Switcher 已是最新版本。
             </p>
             <button onClick={() => setDismissed(true)} className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300">
-              Dismiss
+              关闭
             </button>
           </div>
         )}
@@ -152,7 +151,7 @@ export function UpdateChecker() {
           <div className="flex items-start gap-3">
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                Update available: v{status.update.version}
+                发现新版本 v{status.update.version}
               </p>
               {status.update.body && (
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
@@ -165,13 +164,13 @@ export function UpdateChecker() {
                 onClick={() => setDismissed(true)}
                 className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors"
               >
-                Later
+                稍后
               </button>
               <button
                 onClick={handleDownloadAndInstall}
                 className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-900 hover:bg-gray-800 dark:bg-gray-100 dark:hover:bg-gray-200 text-white dark:text-gray-900 transition-colors"
               >
-                Update
+                更新
               </button>
             </div>
           </div>
@@ -180,7 +179,7 @@ export function UpdateChecker() {
         {status.kind === "downloading" && (
           <div>
             <div className="flex items-center justify-between mb-2">
-              <p className="text-sm font-medium text-gray-900 dark:text-gray-100">Downloading update...</p>
+              <p className="text-sm font-medium text-gray-900 dark:text-gray-100">正在下载更新…</p>
               <p className="text-xs text-gray-500 dark:text-gray-400">
                 {formatBytes(status.downloaded)}
                 {status.total ? ` / ${formatBytes(status.total)}` : ""}
@@ -202,27 +201,27 @@ export function UpdateChecker() {
 
         {status.kind === "installing" && (
           <p className="text-sm font-medium text-gray-900 dark:text-gray-100" role="status">
-            Installing update. Complete any system authorization prompt...
+            正在安装更新。如出现系统授权提示，请完成授权。
           </p>
         )}
 
         {status.kind === "ready" && (
           <div className="flex items-center justify-between">
             <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-              Update ready. Restart to apply.
+              更新已准备就绪，重启后生效。
             </p>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={() => setDismissed(true)}
                 className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors"
               >
-                Later
+                稍后
               </button>
               <button
                 onClick={handleRelaunch}
                 className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-900 hover:bg-gray-800 dark:bg-gray-100 dark:hover:bg-gray-200 text-white dark:text-gray-900 transition-colors"
               >
-                Restart
+                重启
               </button>
             </div>
           </div>
@@ -231,13 +230,13 @@ export function UpdateChecker() {
         {status.kind === "error" && (
           <div className="flex items-center justify-between">
             <p className="text-sm text-red-600 dark:text-red-300">
-              Update failed: {status.message}
+              更新失败： {status.message}
             </p>
             <button
               onClick={() => setDismissed(true)}
               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors shrink-0 ml-2"
             >
-              Dismiss
+              关闭
             </button>
           </div>
         )}

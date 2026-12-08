@@ -348,9 +348,10 @@ async fn handle_oauth_request(
 
                 // Send success response
                 let success_html = r#"<!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
-    <title>Login Successful</title>
+    <meta charset="UTF-8" />
+    <title>登录成功</title>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
         .container { text-align: center; background: white; padding: 40px 60px; border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); }
@@ -362,8 +363,8 @@ async fn handle_oauth_request(
 <body>
     <div class="container">
         <div class="checkmark">✓</div>
-        <h1>Login Successful!</h1>
-        <p>You can close this window and return to Codex Switcher.</p>
+        <h1>登录成功</h1>
+        <p>可以关闭此页面并返回 Codex Switcher。</p>
     </div>
 </body>
 </html>"#;

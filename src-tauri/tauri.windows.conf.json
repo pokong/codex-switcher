@@ -11,5 +11,12 @@
         "decorations": false
       }
     ]
+  },
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese"]
+      }
+    }
   }
 }

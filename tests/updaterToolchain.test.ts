@@ -31,3 +31,15 @@ test("all locked CLI binaries and optional references use the root CLI version",
     assertCompatibleCli(version);
   }
 });
+
+test("the updater uses only the personal release feed and requires signed artifacts", () => {
+  const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  assert.deepEqual(config.plugins.updater.endpoints, [
+    "https://github.com/pokong/codex-switcher/releases/latest/download/latest.json",
+  ]);
+  const [comment, key] = Buffer.from(config.plugins.updater.pubkey, "base64").toString("utf8").trim().split("\n");
+  assert.match(comment, /^untrusted comment: minisign public key: [0-9A-F]+$/i);
+  assert.notEqual(comment, "untrusted comment: minisign public key: B41D82192316C1F8");
+  assert.equal(Buffer.from(key, "base64").length, 42);
+  assert.equal(config.bundle.createUpdaterArtifacts, true);
+});
