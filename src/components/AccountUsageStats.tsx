@@ -9,7 +9,9 @@ import {
   listenForUsageSnapshot,
   publishUsageSnapshot,
   readUsageSnapshot,
+  type AccountUsageStatsSnapshot,
 } from "../lib/usageSnapshot";
+import { RefreshTimestamp } from "./RefreshTimestamp";
 
 interface AccountUsageStatsProps {
   accountId: string;
@@ -49,17 +51,6 @@ function formatDateLabel(date: string): string {
   const parsed = new Date(`${date}T12:00:00`);
   if (Number.isNaN(parsed.getTime())) return date;
   return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(parsed);
-}
-
-function formatGeneratedAt(value: string | null): string {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const diff = Date.now() - date.getTime();
-  if (diff < 60_000) return "刚刚";
-  if (diff < 60 * 60_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 24 * 60 * 60_000) return `${Math.floor(diff / (60 * 60_000))} 小时前`;
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(date);
 }
 
 function dayKey(offset: number): string {
@@ -319,7 +310,7 @@ export function AccountUsageStats({
   enabled,
   open,
 }: AccountUsageStatsProps) {
-  const [stats, setStats] = useState<AccountUsageStatsInfo | null>(null);
+  const [stats, setStats] = useState<AccountUsageStatsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const requestSeq = useRef(0);
@@ -361,7 +352,6 @@ export function AccountUsageStats({
   }), [accountId]);
 
   const currentStats = stats?.account_id === accountId ? stats : null;
-  const generatedAt = currentStats ? formatGeneratedAt(currentStats.generated_at) : "";
   const todayTokens = currentStats ? sumDays(currentStats.daily, 1) : null;
   const sevenDayTokens = currentStats ? sumDays(currentStats.daily, 7) : null;
   const thirtyDayTokens = currentStats ? sumDays(currentStats.daily, 30) : null;
@@ -372,9 +362,11 @@ export function AccountUsageStats({
     <div className="mt-4 border-t border-gray-200 pt-3 dark:border-gray-800">
       <div>
         <div className="mb-3 flex items-center justify-between gap-3">
-          <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+          <p className="min-w-0 text-[11px] text-gray-500 dark:text-gray-400">
             {currentStats?.stats_as_of ? `统计截至 ${currentStats.stats_as_of}` : "ChatGPT 数据"}
-            {generatedAt && ` · 更新于 ${generatedAt}`}
+            {currentStats?.updatedAt ? (
+              <>{" · 更新于 "}<RefreshTimestamp updatedAt={currentStats.updatedAt} /></>
+            ) : currentStats?.available ? " · 未记录刷新时间" : " · 尚未刷新"}
           </p>
           <button
             onClick={() => void loadStats()}

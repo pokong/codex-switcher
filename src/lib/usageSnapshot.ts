@@ -2,11 +2,13 @@ import { emit, listen } from "@tauri-apps/api/event";
 import type { AccountInfo, AccountResetCredits, AccountUsageStats, UsageInfo } from "../types";
 import { getTauriWindow } from "./tauriWindow";
 
+export type AccountUsageStatsSnapshot = AccountUsageStats & { updatedAt?: number; updatedBy?: string };
+
 interface UsageSnapshots {
   limits: { usage: UsageInfo; updatedAt: number; updatedBy?: string };
   metadata: Pick<AccountInfo, "plan_type" | "subscription_expires_at">;
   resets: AccountResetCredits;
-  stats: AccountUsageStats & { updatedAt?: number; updatedBy?: string };
+  stats: AccountUsageStatsSnapshot;
 }
 
 export function readUsageSnapshot<K extends keyof UsageSnapshots>(

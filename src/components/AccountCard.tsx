@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import type { AccountWithUsage } from "../types";
 import { AccountUsageStats } from "./AccountUsageStats";
+import { RefreshTimestamp } from "./RefreshTimestamp";
 import { ResetCreditsMenu } from "./ResetCreditsMenu";
 import { getResetCreditsDisplayCount } from "../lib/resetCredits";
 import { UsageBar } from "./UsageBar";
@@ -23,17 +24,6 @@ interface AccountCardProps {
   timedWarmupEnabled?: boolean;
   timedWarmupSaving?: boolean;
   onToggleTimedWarmup?: () => void;
-}
-
-function formatLastRefresh(date: Date | null): string {
-  if (!date) return "尚未刷新";
-  const now = new Date();
-  const diff = Math.floor((now.getTime() - date.getTime()) / 1000);
-  if (diff < 5) return "刚刚";
-  if (diff < 60) return `${diff} 秒前`;
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-  return date.toLocaleDateString("zh-CN");
 }
 
 function getSubscriptionStatus(timestamp: string | null | undefined): {
@@ -111,7 +101,6 @@ export function AccountCard({
   onToggleTimedWarmup,
 }: AccountCardProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const lastRefresh = account.usageUpdatedAt ? new Date(account.usageUpdatedAt) : null;
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(account.name);
   const resetCredits = account.resetCredits ?? null;
@@ -330,7 +319,9 @@ export function AccountCard({
       {/* Last refresh time */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-3">
         <div className="text-gray-400 dark:text-gray-500">
-          上次刷新： {formatLastRefresh(lastRefresh)}
+          上次刷新： {account.usageUpdatedAt
+            ? <RefreshTimestamp updatedAt={account.usageUpdatedAt} />
+            : "尚未刷新"}
         </div>
         {showSubscriptionStatus && (
           <div className={`text-right ${subscriptionStatus.className}`}>
